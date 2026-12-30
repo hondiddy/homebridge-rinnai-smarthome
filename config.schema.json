@@ -1,0 +1,10 @@
+{
+ "pluginAlias":"RinnaiSmartHome","pluginType":"platform","singular":true,
+ "schema":{"type":"object","properties":{
+ "name":{"type":"string","default":"Rinnai"},
+ "username":{"type":"string","title":"SmartHome email"},
+ "password":{"type":"string","format":"password","title":"SmartHome password"},
+ "allowNetHome":{"type":"boolean","default":false,"title":"Also send these credentials to Midea NetHome Plus for key lookup"},
+ "interval":{"type":"integer","minimum":10,"default":30,"title":"Refresh interval in seconds"}
+ }}
+}
