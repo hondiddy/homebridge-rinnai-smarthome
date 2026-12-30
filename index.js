@@ -20,6 +20,7 @@ export class Platform {
     this.cached.set(a.UUID, a);
   }
   async scan() {
+    let stage = "LAN discovery";
     try {
       const local = await new MideaLanDiscovery().discover();
       for (const a of this.cached.values()) {
@@ -38,8 +39,11 @@ export class Platform {
       }
       const cloud = new MideaCloudClient(username.trim(), password);
       cloud.allowNetHome = allowNetHome === true;
+      stage = 'SmartHome login';
       await cloud.login();
+      stage = 'appliance lookup';
       const acs = (await cloud.listAppliances()).filter(x => x.type === '0xac');
+      this.log.info(`SmartHome returned ${acs.length} ACs. Found ${local.length} on the LAN.`);
       if (!acs.length) this.log.warn('No SmartHome AC units found on this account.');
       for (const ac of acs) {
         const uuid = this.api.hap.uuid.generate(plugin + ac.id);
@@ -71,8 +75,9 @@ export class Platform {
           this.log.warn(ac.name + ' could not be paired. Check LAN access and cloud key availability.');
         }
       }
-    } catch {
-      this.log.warn('Discovery failed. Check SmartHome login and network connectivity.');
+    } catch (error) {
+      const code = error.message?.match(/(?:API error |HTTP )\d+/)?.[0];
+      this.log.warn(stage + " failed" + (code ? " (" + code + ")" : "") + ".");
       for (const a of this.cached.values()) this.attach(a);
     } finally {
       if (!this.stopped && this.config.username && this.config.password)
@@ -88,7 +93,11 @@ export class Platform {
     const service = a.getService(S.Thermostat) || a.addService(S.Thermostat);
     const unit = bind(service,C,new MideaLanAcDevice(d), () => this.log.warn(d.name + ' is unreachable.'));
     this.active.set(a.UUID,unit);
-    const poll = () => unit.run().catch(() => {});
+    let online = false;
+    const poll = () => unit.run().then(() => {
+      if (!online) this.log.info(d.name + ' responded to a live status request.');
+      online = true;
+    }).catch(() => { online = false; });
     poll();
     unit.timer = setInterval(poll, Math.max(10,Number(this.config.interval)||30)*1000);
   }
@@ -128,4 +137,3 @@ export function bind(service,C,device,warn) {
   temp.onSet(v => run({targetTemperature:Math.round(v)}));
   return {run};
 }
-

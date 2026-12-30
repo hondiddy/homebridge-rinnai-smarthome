@@ -50,3 +50,25 @@ test('only paired account units register, once each', async t=>{
   await p.scan();
   assert.deepEqual(added.map(a=>a.context.device.id),['11','12']);
 });
+
+test('SmartHome routes login to the assigned regional host',async()=>{
+  const cloud=new MideaCloudClient('test@example.com','example');
+  const url='https://mp-jp-prod.appsmb.com/mas/v5/app/proxy?alias=';
+  cloud.apiRequest=async(endpoint,payload,auth)=>{
+    assert.equal(endpoint,'/v1/unitcenter/router/user/name');
+    assert.equal(auth,false);
+    assert.equal(payload.clientSrc,8);
+    assert.equal(payload.clientType,8);
+    assert.match(payload.userName,/^[a-f0-9]{64}$/);
+    return {masUrl:url};
+  };
+  await cloud.resolveRegion();
+  assert.equal(cloud.apiUrl,url);
+  cloud.apiRequest=async()=>({masUrl:url.replace('.com/', '.com.example.org/')});
+  await assert.rejects(cloud.resolveRegion(),/Unexpected/);
+});
+test('malformed replies do not count as live status',async()=>{
+  const device=new MideaLanAcDevice({token:'',key:''});
+  device.sendLocalCommand=async()=>Buffer.from([0xc0]);
+  await assert.rejects(device.refresh(),/Invalid AC status/);
+});

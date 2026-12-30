@@ -1,4 +1,4 @@
-// Adapted from NeZios matterbridge-midea 0.1.19. NetHome Plus is opt-in.
+// Adapted from NeZios matterbridge-midea 0.1.19. NetHome Plus is opt-in. Updated SmartHome region routing and error handling.
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import dgram from 'node:dgram';
 import net from 'node:net';
@@ -194,15 +194,17 @@ export class MideaCloudClient {
         return { ...parseTokenKeyResponse(response, udpId), source: `MSmartHome/${udpId.slice(0, 8)}` };
     }
     async resolveRegion() {
-        try {
-            const response = await this.apiRequest('/v1/multicloud/platform/user/route', { userName: this.account }, false);
-            const masUrl = response.masUrl;
-            if (typeof masUrl === 'string' && masUrl.startsWith('https://'))
-                this.apiUrl = masUrl;
-        }
-        catch {
-            this.apiUrl = DEFAULT_API_URL;
-        }
+        // SmartHome routes accounts by encrypted email before login ID lookup.
+        const digest = createHash('sha256').update(APP_KEY).digest('hex');
+        const cipher = createCipheriv('aes-128-cbc', digest.slice(0,16), digest.slice(16,32));
+        const userName = cipher.update(this.account, 'utf8', 'hex') + cipher.final('hex');
+        const { masUrl } = await this.apiRequest('/v1/unitcenter/router/user/name',
+            { clientType: 8, clientSrc: 8, userName }, false);
+        const url = new URL(masUrl);
+        if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+            !/^mp-(?:[a-z0-9]+-)*prod\.appsmb\.com$/.test(url.hostname))
+            throw new Error('Unexpected SmartHome region');
+        this.apiUrl = masUrl;
     }
     async getLoginId() {
         const response = await this.apiRequest('/v1/user/login/id/get', { loginAccount: this.account }, false);
@@ -265,6 +267,7 @@ export class MideaCloudClient {
                 throw new Error(`Midea cloud API error ${code}: ${String(responsePayload.msg ?? 'unknown error')}`);
             }
             catch (error) {
+                if (error.message?.startsWith("Midea cloud API error")) throw error;
                 lastError = error;
                 await sleep(attempt * 500);
             }
@@ -379,6 +382,7 @@ class NetHomePlusCloudClient {
                 throw new Error(`NetHome Plus API error ${code}: ${String(responsePayload.msg ?? 'unknown error')}`);
             }
             catch (error) {
+                if (error.message?.startsWith("Midea cloud API error")) throw error;
                 lastError = error;
                 await sleep(attempt * 500);
             }
@@ -489,7 +493,9 @@ export class MideaLanAcDevice {
      */
     async refresh() {
         const reply = await this.sendLocalCommand(buildStatusCommand());
-        this.state = parseAcState(reply, this.state);
+        const fresh = parseAcState(reply, this.state);
+        if (fresh === this.state) throw new Error('Invalid AC status response');
+        this.state = fresh;
         this.rememberManualFanSpeed(this.state.fanSpeed);
         return this.state;
     }
