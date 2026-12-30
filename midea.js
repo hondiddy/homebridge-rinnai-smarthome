@@ -491,6 +491,18 @@ export class MideaLanAcDevice {
      *
      * @returns {Promise<MideaAcState>} Latest decoded AC state.
      */
+    async readHumidity() {
+        for (const method of (this.humidityMethod ? [this.humidityMethod] : ['group','tag'])) {
+            try {
+                const reply = await this.sendLocalCommand(humidityQuery(method));
+                const value = parseHumidity(reply);
+                if (value !== undefined) {
+                    this.humidityMethod = method;
+                    return value;
+                }
+            } catch { /* An unsupported query must not disable climate control. */ }
+        }
+    }
     async refresh() {
         const reply = await this.sendLocalCommand(buildStatusCommand());
         const fresh = parseAcState(reply, this.state);
@@ -651,6 +663,10 @@ export class MideaLanAcDevice {
             const messages = this.config.version === 3 ? this.localSecurity.decode8370(response) : splitV2Messages(response);
             for (const message of messages) {
                 const decrypted = decryptLanPacket(message);
+                if (command[10] === 0xb1 || command[11] === 0x21) {
+                    if (decrypted[0] === 0xaa) return decrypted.subarray(10);
+                    continue;
+                }
                 const parsed = extractAcPayload(decrypted);
                 if (parsed)
                     return parsed;
@@ -1065,6 +1081,22 @@ function xorBuffers(left, right) {
         output[index] = left[index] ^ right[index % right.length];
     return output;
 }
+export function humidityQuery(method) {
+    const body = method === 'group' ? [0x41,0x21,1,0x45,0,1] : [0xb1,1,0x15,0,1];
+    const packet = Buffer.from([0xaa,body.length+11,0xac,0,0,0,0,0,0,3,...body,0,0]);
+    packet[packet.length-2] = crc8(body);
+    packet[packet.length-1] = checksum(packet.subarray(1,-1));
+    return packet;
+}
+
+export function parseHumidity(body) {
+    let value;
+    if (body[0] === 0xc1 && body[3] === 0x45) value = body[4];
+    if (body[0] === 0xb1 && body[1] === 1 && body[2] === 0x15 &&
+        body[3] === 0 && body[5] === 1) value = body[6];
+    if (value > 0 && value <= 100) return value;
+}
+
 function buildStatusCommand() {
     return finalizeSequenceCommand(Buffer.from([
         0xaa, 0x20, 0xac, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x41, 0x81, 0x00, 0xff, 0x03, 0xff, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -1083,7 +1115,7 @@ function buildSetCommand(state) {
     const temperature = Math.round(clamp(state.targetTemperature, AC_MIN_TEMPERATURE, AC_MAX_TEMPERATURE));
     data[12] |= temperature & 0b00001111;
     data[13] |= (state.fanSpeed & 0b01111111) | 0x80;
-    data[17] = 0x30 | (state.swingVertical ? 0x0c : 0x00);
+    data[17] = 0x30 | (state.swingHorizontal ? 3 : 0) | (state.swingVertical ? 0x0c : 0x00);
     if (state.ecoMode) {
         data[18] |= 0x08;
         data[19] |= 0x80;
@@ -1125,6 +1157,7 @@ export function parseAcState(payload, previous) {
         targetTemperature,
         currentTemperature,
         fanSpeed: data[3] & 0b01111111,
+        swingHorizontal: (data[7] & 3) === 3,
         swingVertical: (data[7] & 0x0c) > 0,
         ecoMode: (data[8] & 0x08) > 0 || (data[9] & 0x10) > 0,
     };

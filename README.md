@@ -15,7 +15,6 @@ Protect config.json, cached accessories and backups. They can contain passwords 
 
 Discovery runs at startup and hourly with credentials. If missing, check SmartHome ownership, email/password login, UDP broadcast access and LAN isolation. Regional API restrictions may prevent key retrieval. Cached accessories remain during outages. To re-pair a reset unit, remove its cached accessory in Homebridge and restart with login details.
 
-Supports Off, Heat, Cool, Auto and whole degrees from 16 to 30 C. Dry and Fan from the app appear as Auto with idle status. Heating/cooling activity is estimated from mode and temperature. Writes can change additional settings on some firmware. Verify operation against the handset.
+HomeKit Heater Cooler provides power, Heat, Cool, Auto, vertical swing, fan speed and a single setpoint (16–30 C) shared by both thresholds. Activity is estimated from mode and temperature. Dry and Fan Only switches start the selected mode and switch off the unit when deselected. In these modes the main selector displays Auto as a placeholder. Auto Fan selects automatic speed (also 0 on the slider). Humidity is polled separately and appears only with valid readings. Upgrades from 0.1 replace the thermostat service. Review any scenes using the previous thermostat.
 
 For development run npm install then npm test. Tests use simulated devices. See NOTICE for the upstream LAN and cloud implementation.
-

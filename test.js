@@ -4,23 +4,34 @@ import hap from 'hap-nodejs';
 import {bind} from './index.js';
 test('HomeKit modes, temperature, offline recovery', async () => {
   const {Service,Characteristic:C} = hap;
-  const service = new Service.Thermostat('Office');
-  const state = {power:false,mode:2,targetTemperature:22,currentTemperature:25};
+  const service = new Service.HeaterCooler('Office');
+  const controls={dry:new C.On(),fan:new C.On(),auto:new C.On()};
+  const state = {fanSpeed:102,power:false,mode:2,targetTemperature:22,currentTemperature:25};
   let offline = false;
   const unit = bind(service,C,{
     refresh(){if(offline) throw Error(); return state},
     apply(patch){return Object.assign(state,patch)}
-  },()=>{});
-  const mode = service.getCharacteristic(C.TargetHeatingCoolingState);
+  },()=>{},controls);
+  const mode = service.getCharacteristic(C.TargetHeaterCoolerState);
   await unit.run();
-  assert.equal(mode.value,0);
-  for(const v of [1,2,3]){
+  assert.equal(mode.value,2);
+  await service.getCharacteristic(C.Active).handleSetRequest(1);
+  for(const v of [1,2,0]){
     await mode.handleSetRequest(v);
-    assert.equal(state.mode,[0,4,2,1][v]);
+    assert.equal(state.mode,[1,4,2][v]);
     assert.equal(state.power,true);
   }
-  await mode.handleSetRequest(0);
-  await service.getCharacteristic(C.TargetTemperature).handleSetRequest(24);
+  await controls.dry.handleSetRequest(true);
+  assert.equal(state.mode,3);
+  await controls.fan.handleSetRequest(true);
+  assert.equal(state.mode,5);
+  assert.equal(controls.dry.value,false);
+  await service.getCharacteristic(C.RotationSpeed).handleSetRequest(60);
+  assert.equal(state.fanSpeed,60);
+  await service.getCharacteristic(C.SwingMode).handleSetRequest(1);
+  assert.equal(state.swingVertical,true);
+  await service.getCharacteristic(C.Active).handleSetRequest(0);
+  await service.getCharacteristic(C.CoolingThresholdTemperature).handleSetRequest(24);
   assert.equal(state.power,false);
   assert.equal(state.targetTemperature,24);
   offline=true;
@@ -33,6 +44,7 @@ import {Platform} from './index.js';
 import {MideaLanDiscovery,MideaCloudClient,MideaLanAcDevice} from './midea.js';
 import {EventEmitter} from 'node:events';
 test('only paired account units register, once each', async t=>{
+  t.mock.method(MideaLanAcDevice.prototype,"readHumidity",async()=>55);
   const api = new EventEmitter();
   const added=[];
   Object.assign(api,{hap,platformAccessory:class extends hap.Accessory {context={}},
@@ -71,4 +83,11 @@ test('malformed replies do not count as live status',async()=>{
   const device=new MideaLanAcDevice({token:'',key:''});
   device.sendLocalCommand=async()=>Buffer.from([0xc0]);
   await assert.rejects(device.refresh(),/Invalid AC status/);
+});
+import {parseHumidity,humidityQuery} from './midea.js';
+test('humidity queries and sensor validity',()=>{
+  assert.equal(humidityQuery('group').toString('hex'),'aa11ac00000000000003412101450001a2f5');
+  assert.equal(parseHumidity([193,0,0,69,54]),54);
+  assert.equal(parseHumidity([177,1,21,0,0,1,48]),48);
+  for (const invalid of [0,101,255,undefined]) assert.equal(parseHumidity([193,0,0,69,invalid]),undefined);
 });

@@ -90,42 +90,95 @@ export class Platform {
     const {Service:S,Characteristic:C} = this.api.hap;
     a.getService(S.AccessoryInformation).setCharacteristic(C.Manufacturer,'Rinnai')
       .setCharacteristic(C.Model,d.modelNumber || 'SmartHome AC').setCharacteristic(C.SerialNumber,d.id);
-    const service = a.getService(S.Thermostat) || a.addService(S.Thermostat);
-    const unit = bind(service,C,new MideaLanAcDevice(d), () => this.log.warn(d.name + ' is unreachable.'));
+    const old = a.getService(S.Thermostat);
+    if (old) a.removeService(old);
+    const service = a.getService(S.HeaterCooler) || a.addService(S.HeaterCooler,d.name);
+    service.setPrimaryService(true);
+    function toggle(label,id) {
+      const name = d.name + ' ' + label;
+      const sw = a.getServiceById(S.Switch,id) || a.addService(S.Switch,name,id);
+      if (!sw.testCharacteristic(C.ConfiguredName)) sw.addCharacteristic(C.ConfiguredName).updateValue(name);
+      return sw.getCharacteristic(C.On);
+    }
+    const controls = {dry:toggle('Dry','dry'), fan:toggle('Fan Only','fan'),
+      auto:toggle('Auto Fan','autoFan')};
+    const device = new MideaLanAcDevice(d);
+    const unit = bind(service,C,device, () => this.log.warn(d.name + ' is unreachable.'),controls);
     this.active.set(a.UUID,unit);
-    let online = false;
-    const poll = () => unit.run().then(() => {
-      if (!online) this.log.info(d.name + ' responded to a live status request.');
-      online = true;
-    }).catch(() => { online = false; });
-    poll();
-    unit.timer = setInterval(poll, Math.max(10,Number(this.config.interval)||30)*1000);
+    let online = false, nextHumidity = 0;
+    let sensor = a.getService(S.HumiditySensor);
+    const poll = async () => {
+      try {
+        await unit.run();
+        if (!online) this.log.info(d.name + ' responded to a live status request.');
+        online = true;
+      } catch {
+        online = false;
+        sensor?.getCharacteristic(C.CurrentRelativeHumidity).updateValue(new Error('AC unavailable'));
+        return;
+      }
+      if (Date.now() < nextHumidity || this.stopped) return;
+      nextHumidity = Date.now() + 60000;
+      const rh = await device.readHumidity();
+      if (this.stopped) return;
+      if (rh === undefined) {
+        if (!sensor) nextHumidity = Date.now() + 1800000;
+        if (!unit.missing) this.log.warn(d.name + ' returned no valid humidity reading.');
+        unit.missing = true;
+        sensor?.getCharacteristic(C.CurrentRelativeHumidity).updateValue(new Error('Humidity unavailable'));
+        return;
+      }
+      if (!sensor) sensor = a.addService(S.HumiditySensor,d.name + ' Humidity');
+      sensor.updateCharacteristic(C.CurrentRelativeHumidity,rh);
+      if (!unit.reported || unit.missing) this.log.info(d.name + ' humidity ' + rh + '%');
+      unit.reported = true;
+      unit.missing = false;
+    };
+    poll().catch(()=>this.log.warn(d.name + ' sensor update failed.'));
+    unit.timer = setInterval(()=>poll().catch(()=>this.log.warn(d.name + ' sensor update failed.')),
+      Math.max(10,Number(this.config.interval)||30)*1000);
   }
 }
 
-export function bind(service,C,device,warn) {
-  const target = service.getCharacteristic(C.TargetHeatingCoolingState);
-  const temp = service.getCharacteristic(C.TargetTemperature);
-  if (temp.value < 16 || temp.value > 30) temp.updateValue(22);
-  temp.setProps({minValue:16,maxValue:30,minStep:1});
-  const current = service.getCharacteristic(C.CurrentHeatingCoolingState);
-  const room = service.getCharacteristic(C.CurrentTemperature);
+export function bind(service,C,device,warn,{dry,fan,auto}) {
+  const get = type => service.getCharacteristic(type);
+  const active = get(C.Active);
+  const target = get(C.TargetHeaterCoolerState);
+  const current = get(C.CurrentHeaterCoolerState);
+  const room = get(C.CurrentTemperature);
+  const speed = get(C.RotationSpeed);
+  const swing = get(C.SwingMode);
+  const temps = [get(C.HeatingThresholdTemperature),get(C.CoolingThresholdTemperature)];
+  for (const temp of temps) {
+    if (temp.value < 16 || temp.value > 30) temp.updateValue(22);
+    temp.setProps({minValue:16,maxValue:30,minStep:1});
+    temp.onSet(v => run(()=>({targetTemperature:Math.round(v)})));
+  }
   let queue = Promise.resolve(), offline = false;
   function run(change) {
     const job = queue.then(async () => {
       try {
         let s = await device.refresh();
-        if (change) s = await device.apply(change);
-        const mode = !s.power ? 0 : s.mode === 4 ? 1 : s.mode === 2 ? 2 : 3;
-        target.updateValue(mode);
-        temp.updateValue(Math.max(16, Math.min(30,Math.round(s.targetTemperature))));
-        room.updateValue(s.currentTemperature);
-        current.updateValue(mode === 3 ? (s.mode !== 1 || s.currentTemperature === s.targetTemperature
-          ? 0 : s.currentTemperature > s.targetTemperature ? 2 : 1) : mode);
+        const patch = change?.(s);
+        if (patch) s = await device.apply(patch);
+        const {power,mode,currentTemperature:t,targetTemperature:set} = s;
+        active.updateValue(+power);
+        target.updateValue(mode===4 ? 1 : mode===2 ? 2 : 0);
+        const heating = (mode===4 || mode===1) && t<set;
+        const cooling = (mode===2 || mode===1) && t>set;
+        current.updateValue(!power ? 0 : heating ? 2 : cooling ? 3 : 1);
+        for (const temp of temps) temp.updateValue(Math.max(16,Math.min(30,Math.round(set))));
+        room.updateValue(t);
+        speed.updateValue(s.fanSpeed>100 ? 0 : s.fanSpeed);
+        swing.updateValue(+!!s.swingVertical);
+        dry.updateValue(power && mode===3);
+        fan.updateValue(power && mode===5);
+        auto.updateValue(s.fanSpeed>100);
       } catch {
         if (!offline) warn();
         offline = true;
-        for (const c of [target,temp,current,room]) c.updateValue(new Error('AC unavailable'));
+        for (const c of [active,target,current,room,speed,swing,dry,fan,auto,...temps])
+          c.updateValue(new Error('AC unavailable'));
         throw Error('AC unavailable');
       }
       offline = false;
@@ -133,7 +186,13 @@ export function bind(service,C,device,warn) {
     queue = job.catch(() => {});
     return job;
   }
-  target.onSet(v => run(v === 0 ? {power:false} : {power:true,mode:[0,4,2,1][v]}));
-  temp.onSet(v => run({targetTemperature:Math.round(v)}));
+  active.onSet(v=>run(s=>({power:!!v,mode:s.mode||1})));
+  target.onSet(v=>run(()=>({mode:[1,4,2][v]})));
+  for (const [control,mode] of [[dry,3],[fan,5]]) {
+    control.onSet(v=>run(s=>v ? {power:true,mode} : s.mode===mode ? {power:false} : null));
+  }
+  speed.onSet(v=>run(()=>({fanSpeed:Math.round(v)||102})));
+  auto.onSet(v=>run(s=>({fanSpeed:v ? 102 : s.fanSpeed>100 ? 60 : s.fanSpeed})));
+  swing.onSet(v=>run(()=>({swingVertical:!!v})));
   return {run};
 }
