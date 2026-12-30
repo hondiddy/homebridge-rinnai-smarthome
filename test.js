@@ -60,6 +60,15 @@ test('only paired account units register, once each', async t=>{
   await p.scan();
   clearTimeout(p.timer);
   await p.scan();
+  await new Promise(resolve=>setImmediate(resolve));
+  for(const a of added) {
+    const ac = a.getService(hap.Service.HeaterCooler);
+    assert.ok(ac.isPrimaryService);
+    assert.equal(ac.linkedServices.length,4);
+    for(const id of ['dry','fan','autoFan'])
+      assert.ok(ac.linkedServices.includes(a.getServiceById(hap.Service.Switch,id)));
+    assert.ok(ac.linkedServices.includes(a.getService(hap.Service.HumiditySensor)));
+  }
   assert.deepEqual(added.map(a=>a.context.device.id),['11','12']);
 });
 

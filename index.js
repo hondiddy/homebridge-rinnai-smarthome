@@ -94,10 +94,15 @@ export class Platform {
     if (old) a.removeService(old);
     const service = a.getService(S.HeaterCooler) || a.addService(S.HeaterCooler,d.name);
     service.setPrimaryService(true);
+    // Preserve service identities and Apple Home names across upgrades.
+    function link(child) {
+      if (child && !service.linkedServices.includes(child)) service.addLinkedService(child);
+    }
     function toggle(label,id) {
       const name = d.name + ' ' + label;
       const sw = a.getServiceById(S.Switch,id) || a.addService(S.Switch,name,id);
       if (!sw.testCharacteristic(C.ConfiguredName)) sw.addCharacteristic(C.ConfiguredName).updateValue(name);
+      link(sw);
       return sw.getCharacteristic(C.On);
     }
     const controls = {dry:toggle('Dry','dry'), fan:toggle('Fan Only','fan'),
@@ -107,6 +112,7 @@ export class Platform {
     this.active.set(a.UUID,unit);
     let online = false, nextHumidity = 0;
     let sensor = a.getService(S.HumiditySensor);
+    link(sensor);
     const poll = async () => {
       try {
         await unit.run();
@@ -129,6 +135,7 @@ export class Platform {
         return;
       }
       if (!sensor) sensor = a.addService(S.HumiditySensor,d.name + ' Humidity');
+      link(sensor);
       sensor.updateCharacteristic(C.CurrentRelativeHumidity,rh);
       if (!unit.reported || unit.missing) this.log.info(d.name + ' humidity ' + rh + '%');
       unit.reported = true;

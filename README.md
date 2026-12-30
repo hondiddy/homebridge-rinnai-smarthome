@@ -18,3 +18,5 @@ Discovery runs at startup and hourly with credentials. If missing, check SmartHo
 HomeKit Heater Cooler provides power, Heat, Cool, Auto, vertical swing, fan speed and a single setpoint (16–30 C) shared by both thresholds. Activity is estimated from mode and temperature. Dry and Fan Only switches start the selected mode and switch off the unit when deselected. In these modes the main selector displays Auto as a placeholder. Auto Fan selects automatic speed (also 0 on the slider). Humidity is polled separately and appears only with valid readings. Upgrades from 0.1 replace the thermostat service. Review any scenes using the previous thermostat.
 
 For development run npm install then npm test. Tests use simulated devices. See NOTICE for the upstream LAN and cloud implementation.
+
+Each physical AC is one accessory. Dry, Fan Only, Auto Fan and humidity are linked to the primary Heater Cooler service. Apple Home determines the layout. If the controls are split, look for Show as Single Tile in that accessory’s settings. Dry and Fan Only remain switches, outside the native mode picker.
